@@ -1,0 +1,9 @@
+# Local environment and upstream checkout (see README, Setup)
+.venv/
+ComfyUI/
+
+# Runtime files
+settings.json
+comfyui.log
+__pycache__/
+*.pyc
