@@ -15,13 +15,19 @@ SD2 = "SD 2.x"
 SDXL = "SDXL"
 SD3 = "SD 3"
 FLUX = "Flux"
-SUPPORTED_FAMILIES = (SD15, SD2, SDXL)
-NATIVE_SIDE = {SD15: 512, SD2: 768, SDXL: 1024}
+FLUX_PARTIAL = "Flux (diffusion model only)"
+SUPPORTED_FAMILIES = (SD15, SD2, SDXL, FLUX)
+NATIVE_SIDE = {SD15: 512, SD2: 768, SDXL: 1024, FLUX: 1024}
+UNSUPPORTED_HINT = {
+    FLUX_PARTIAL: "It has no text encoders or VAE inside. Use an all-in-one Flux checkpoint such as flux1-dev-fp8.safetensors.",
+    SD3: "Pick an SD 1.5, SDXL-based or all-in-one Flux checkpoint.",
+}
 
 MAX_HEADER_BYTES = 100 * 1024 * 1024
 # First match wins; SDXL is listed before SD 1.5 because both carry a CLIP-L encoder.
 CHECKPOINT_MARKERS = (
     ("model.diffusion_model.double_blocks.", FLUX),
+    ("double_blocks.", FLUX_PARTIAL),
     ("model.diffusion_model.joint_blocks.", SD3),
     ("conditioner.embedders.1.", SDXL),
     ("cond_stage_model.model.", SD2),
@@ -58,6 +64,9 @@ def checkpoint_family(path):
         return None
     for marker, family in CHECKPOINT_MARKERS:
         if any(key.startswith(marker) for key in header):
+            # A Flux file is only a full checkpoint when the text encoders are inside.
+            if family == FLUX and not any(key.startswith("text_encoders.") for key in header):
+                return FLUX_PARTIAL
             return family
     return None
 
@@ -71,6 +80,9 @@ def lora_family(path):
     header = read_header(path)
     if not header:
         return None
+    # Flux block names, in both the original and the diffusers naming.
+    if any(name in key for key in header for name in ("double_blocks", "single_blocks", "single_transformer_blocks")):
+        return FLUX
     for key, tensor in header.items():
         # Covers kohya (attn2_to_k.lora_down) and diffusers (attn2.to_k.lora_A) names.
         if "attn2" in key and "to_k" in key and ("lora_down" in key or "lora_A" in key):

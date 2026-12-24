@@ -51,9 +51,10 @@ Prefer `.safetensors` files. A LoRA, VAE or embedding is made for one base
 model, so use it only with a checkpoint of the same base model (for example
 an SDXL LoRA with an SDXL checkpoint).
 
-Supported base models: SD 1.5 and everything SDXL-based (SDXL, Pony,
-Illustrious, NoobAI, including v-prediction and Lightning/Turbo variants).
-Flux, SD 3.5 and video models are not supported. See
+Supported base models: SD 1.5, everything SDXL-based (SDXL, Pony,
+Illustrious, NoobAI, including v-prediction and Lightning/Turbo variants) and
+Flux as an all-in-one checkpoint (see [Flux](#flux)). SD 3.5, Flux files that
+hold only the diffusion model, and video models are not supported. See
 [Tested with Civitai models](#tested-with-civitai-models) for what was run.
 
 ## Run
@@ -72,8 +73,9 @@ one that is already running) and stops it again when the window is closed.
 - **Model** lists every file in `ComfyUI\models\checkpoints`. The app reads
   the file's safetensors header and shows the base model under the list
   (`Base model: SDXL`, plus `v-prediction` where it applies). Selecting a
-  model switches the size to that base model's native size. Flux and SD 3
-  checkpoints are labelled as not supported and are refused on Generate.
+  model switches the size to that base model's native size. Files the app
+  cannot run (SD 3, Flux without text encoders) are labelled as not supported
+  and are refused on Generate.
 - **Open folder** sits next to every section that takes your own files and
   opens its folder: `checkpoints` next to **Model**, `loras` next to **LoRA**,
   `vae` next to **VAE**, and `embeddings` (**Open embeddings folder**) next to
@@ -82,8 +84,9 @@ one that is already running) and stops it again when the window is closed.
   strength (-4 to 4, usually 0.5 to 1) is used for both the diffusion model
   and the text encoder. `None` or a strength of 0 skips the slot. Add the
   LoRA's trigger words to the prompt yourself. LyCORIS, LoKr and DoRA files
-  work the same way. A LoRA whose base model differs from the checkpoint's is
-  refused with a message.
+  work the same way. The lists show only LoRAs made for the selected
+  checkpoint's base model; switching to a model with another base model
+  removes the LoRAs that no longer fit and says so in the status line.
 - **VAE** replaces the VAE built into the checkpoint. `From checkpoint` keeps
   the built-in one.
 - **Clip skip** stops the text encoder early: 1 uses every layer, 2 skips the
@@ -104,6 +107,43 @@ one that is already running) and stops it again when the window is closed.
   troubleshooting. A switch in its top-right corner changes the help language
   between English and Indonesian; the choice is remembered. The texts live in
   `help_content.py`.
+
+## Flux
+
+Flux runs from an all-in-one checkpoint that has the text encoders and the
+VAE inside. Tested with
+[`flux1-dev-fp8.safetensors`](https://huggingface.co/Comfy-Org/flux1-dev)
+(17.2 GB) in `ComfyUI\models\checkpoints`. FLUX.1 [dev] has its own
+non-commercial license.
+
+When a Flux model is selected, the form adapts:
+
+- **CFG scale** becomes **Guidance (Flux)**, default 3.5. It feeds a
+  `FluxGuidance` node; the sampler's CFG is fixed at 1.
+- **Negative prompt** and **Clip skip** are marked as not used.
+- Sampler, scheduler and steps switch to `euler`, `simple` and 20, and return
+  to their previous values when another model is selected.
+- The LoRA lists show only Flux LoRAs.
+
+Measured on the Arc B580 (12 GB VRAM, 32 GB RAM), one image:
+
+| Case | Time | Notes |
+| --- | --- | --- |
+| 1024 × 1024, 20 steps, model loaded | 37.8 s | 1.8 s per step, peak VRAM 10.4 GB |
+| 768 × 768, 20 steps, model loaded | 26.9 s | |
+| First image after switching from SDXL | 90.2 s | RAM peaks at 31.5 of 31.6 GB while the file loads |
+| SDXL after Flux | 29.9 s | SDXL itself is unaffected: 7.2 s once loaded |
+| First use of a LoRA | about 6 s extra | None afterwards |
+
+The diffusion model alone is about 12 GB, so ComfyUI keeps part of it in RAM
+(about 3.7 GB offloaded). ComfyUI is started with `--reserve-vram 3`
+(`RESERVED_VRAM_GB` in `comfy.py`), because it does not see the VRAM that
+Windows and other programs use. Without that margin Flux overflowed into
+shared memory on this card: 478 s for a single step, against 1.8 s with it.
+
+Flux LoRA loading was verified with a locally generated LoRA in the
+diffusers key format (the format AI-Toolkit writes); a published Flux LoRA has
+not been run yet.
 
 ## Monitor bar
 
@@ -172,8 +212,8 @@ Findings that shaped the app:
 - File names are unreliable: Pony Diffusion V6 XL downloads as `v6.safetensors`.
   The base model is therefore read from the file itself.
 - An SD 1.5 LoRA on an SDXL checkpoint does not fail in ComfyUI. Its text
-  encoder part still applies and changes the image, so the app refuses the
-  combination.
+  encoder part still applies and changes the image, so the app lists only
+  LoRAs that match the selected checkpoint.
 - A misspelled embedding name is ignored by ComfyUI with only a log warning,
   so the app checks the name first.
 - V-prediction checkpoints are detected by ComfyUI itself; no setting needed.
@@ -191,9 +231,11 @@ model.
 ## Notes
 
 - ComfyUI binds to `127.0.0.1` only.
-- Loading a different model takes about 15 seconds for SD 1.5 and half a
-  minute to a minute for SDXL-size checkpoints, and the very first
-  generation after setup takes about a minute.
+- Loading a different model takes about 15 seconds for SD 1.5, half a
+  minute to a minute for SDXL-size checkpoints and about a minute and a half
+  for Flux. The very first generation after setup takes about a minute.
+- ComfyUI is started with 3 GB of VRAM reserved for the rest of the system
+  (see [Flux](#flux)).
 - The full ComfyUI node editor stays available at `http://127.0.0.1:8188`
   while the app is open.
 

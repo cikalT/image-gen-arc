@@ -16,6 +16,10 @@ COMFY_DIR = ROOT / "ComfyUI"
 OUTPUT_DIR = COMFY_DIR / "output"
 MODELS_DIR = COMFY_DIR / "models"
 SAVE_NODE = "9"
+# ComfyUI does not see VRAM used by Windows and other programs. Without this
+# margin a 12 GB card overflows into shared memory with Flux (measured on an
+# Arc B580: 478 s per step without it, 1.8 s per step with it).
+RESERVED_VRAM_GB = 3
 CHECKPOINT_VAE = "From checkpoint"
 NO_LORA = "None"
 
@@ -34,7 +38,7 @@ def is_up(base_url):
 
 def start_server(port, log_path):
     """Starts ComfyUI without a console window, logging to log_path."""
-    command = [sys.executable.replace("pythonw.exe", "python.exe"), "main.py", "--listen", "127.0.0.1", "--port", str(port)]
+    command = [sys.executable.replace("pythonw.exe", "python.exe"), "main.py", "--listen", "127.0.0.1", "--port", str(port), "--reserve-vram", str(RESERVED_VRAM_GB)]
     log = open(log_path, "w", encoding="utf-8", errors="replace")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.Popen(command, cwd=COMFY_DIR, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
@@ -92,8 +96,14 @@ def list_options(base_url):
 
 
 def build_workflow(settings):
-    """Checkpoint -> LoRAs -> clip skip -> prompts -> sampler -> VAE decode -> save."""
+    """Checkpoint -> LoRAs -> clip skip -> prompts -> sampler -> VAE decode -> save.
+
+    With settings["flux"], the prompt strength comes from a FluxGuidance node,
+    CFG is fixed at 1 and clip skip does not apply.
+    """
+    flux = settings.get("flux", False)
     model, clip, vae = ["4", 0], ["4", 1], ["4", 2]
+    positive = ["6", 0]
     extra = {}
     for index, lora in enumerate(settings.get("loras", [])):
         if lora["name"] == NO_LORA or not lora["strength"]:
@@ -104,7 +114,10 @@ def build_workflow(settings):
             "inputs": {"lora_name": lora["name"], "strength_model": lora["strength"], "strength_clip": lora["strength"], "model": model, "clip": clip},
         }
         model, clip = [node, 0], [node, 1]
-    if settings.get("clip_skip", 1) > 1:
+    if flux:
+        extra["guidance"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": positive, "guidance": settings["guidance"]}}
+        positive = ["guidance", 0]
+    elif settings.get("clip_skip", 1) > 1:
         extra["clipskip"] = {"class_type": "CLIPSetLastLayer", "inputs": {"stop_at_clip_layer": -settings["clip_skip"], "clip": clip}}
         clip = ["clipskip", 0]
     if settings.get("vae", CHECKPOINT_VAE) != CHECKPOINT_VAE:
@@ -114,7 +127,7 @@ def build_workflow(settings):
         **extra,
         "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": settings["model"]}},
         "5": {
-            "class_type": "EmptyLatentImage",
+            "class_type": "EmptySD3LatentImage" if flux else "EmptyLatentImage",
             "inputs": {"width": settings["width"], "height": settings["height"], "batch_size": settings["batch"]},
         },
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": settings["prompt"], "clip": clip}},
@@ -124,12 +137,12 @@ def build_workflow(settings):
             "inputs": {
                 "seed": settings["seed"],
                 "steps": settings["steps"],
-                "cfg": settings["cfg"],
+                "cfg": 1.0 if flux else settings["cfg"],
                 "sampler_name": settings["sampler"],
                 "scheduler": settings["scheduler"],
                 "denoise": 1,
                 "model": model,
-                "positive": ["6", 0],
+                "positive": positive,
                 "negative": ["7", 0],
                 "latent_image": ["5", 0],
             },

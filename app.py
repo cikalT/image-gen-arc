@@ -33,9 +33,9 @@ SIZE_PRESETS = {
     "512 × 512 (SD 1.5 square)": (512, 512),
     "512 × 768 (SD 1.5 portrait)": (512, 768),
     "768 × 512 (SD 1.5 landscape)": (768, 512),
-    "1024 × 1024 (SDXL square)": (1024, 1024),
-    "832 × 1216 (SDXL portrait)": (832, 1216),
-    "1216 × 832 (SDXL landscape)": (1216, 832),
+    "1024 × 1024 (SDXL, Flux square)": (1024, 1024),
+    "832 × 1216 (SDXL, Flux portrait)": (832, 1216),
+    "1216 × 832 (SDXL, Flux landscape)": (1216, 832),
 }
 CUSTOM_SIZE = "Custom"
 LORA_SLOTS = 3
@@ -48,6 +48,7 @@ DEFAULTS = {
     "height": 512,
     "steps": 25,
     "cfg": 7.0,
+    "guidance": 3.5,
     "sampler": "euler_ancestral",
     "scheduler": "normal",
     "seed": 42,
@@ -63,6 +64,7 @@ NUMBER_FIELDS = {
     "height": (int, 256, 2048),
     "steps": (int, 1, 150),
     "cfg": (float, 1, 30),
+    "guidance": (float, 0, 20),
     "seed": (int, 0, 2**32 - 1),
     "batch": (int, 1, 8),
     "clip_skip": (int, 1, 12),
@@ -74,7 +76,9 @@ GPU_TEMP_LIMITS = (80, 90)
 VRAM_LIMITS = (95, 99)
 RAM_LIMITS = (85, 95)
 THUMBNAIL = 84
+STATUS_RESERVED_WIDTH = 290  # the two buttons beside the status line plus padding
 GIB = 2**30
+FLUX_SAMPLER, FLUX_SCHEDULER, FLUX_STEPS = "euler", "simple", 20
 EMBEDDING_PATTERN = re.compile(r"embedding:([^\s,():]+)", re.IGNORECASE)
 
 
@@ -106,6 +110,7 @@ class App(ctk.CTk):
         self.pictures = []
         self.current = None
         self.help_window = None
+        self.before_flux = None
         self.settings = {**DEFAULTS, **self.load_settings()}
 
         self.grid_columnconfigure(1, weight=1)
@@ -160,7 +165,8 @@ class App(ctk.CTk):
             """A field caption; with folder, a button opening that models subfolder."""
             line = ctk.CTkFrame(form, fg_color="transparent")
             line.grid(row=next(row) if label_row is None else label_row, column=column, columnspan=span, sticky="ew", padx=6, pady=(8, 2))
-            ctk.CTkLabel(line, text=text, anchor="w", height=22, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left")
+            line.caption = ctk.CTkLabel(line, text=text, anchor="w", height=22, font=ctk.CTkFont(size=12, weight="bold"))
+            line.caption.pack(side="left")
             if folder:
                 small_button(line, folder_text, lambda: open_folder(comfy.MODELS_DIR / folder)).pack(side="right")
             return line
@@ -168,10 +174,11 @@ class App(ctk.CTk):
         def pair(left_text, left_widget, right_text, right_widget, left_folder=None):
             labels_row = next(row)
             label(left_text, labels_row, 0, 1, folder=left_folder)
-            label(right_text, labels_row, 1, 1)
+            right_line = label(right_text, labels_row, 1, 1)
             widgets_row = next(row)
             left_widget.grid(row=widgets_row, column=0, sticky="ew", padx=6)
             right_widget.grid(row=widgets_row, column=1, sticky="ew", padx=6)
+            return right_line.caption
 
         def entry(name):
             return ctk.CTkEntry(form, textvariable=self.variables[name])
@@ -188,6 +195,10 @@ class App(ctk.CTk):
         self.family_label.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=8)
 
         label("LoRA and strength", folder="loras")
+        self.lora_hint = ctk.CTkLabel(form, text="Optional. Up to 3 can be combined.", text_color=MUTED, font=ctk.CTkFont(size=11), anchor="w", height=18)
+        self.lora_hint.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 2))
+        self.all_loras = []
+        self.saved_loras_applied = False
         self.lora_menus, self.lora_strengths = [], []
         for slot in self.settings["loras"]:
             line = ctk.CTkFrame(form, fg_color="transparent")
@@ -204,7 +215,7 @@ class App(ctk.CTk):
         self.prompt_box = ctk.CTkTextbox(form, height=110, wrap="word")
         self.prompt_box.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=6)
         self.prompt_box.insert("1.0", self.settings["prompt"])
-        label("Negative prompt")
+        self.negative_caption = label("Negative prompt").caption
         self.negative_box = ctk.CTkTextbox(form, height=64, wrap="word")
         self.negative_box.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=6)
         self.negative_box.insert("1.0", self.settings["negative"])
@@ -213,11 +224,12 @@ class App(ctk.CTk):
         self.size_menu = ctk.CTkOptionMenu(form, values=[*SIZE_PRESETS, CUSTOM_SIZE], command=self.on_size_change, dynamic_resizing=False)
         self.size_menu.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=6)
         pair("Width", entry("width"), "Height", entry("height"))
-        pair("Steps", entry("steps"), "CFG scale", entry("cfg"))
+        self.strength_entry = entry("cfg")
+        self.strength_caption = pair("Steps", entry("steps"), "CFG scale", self.strength_entry)
         self.sampler_menu, self.scheduler_menu = menu(), menu()
         pair("Sampler", self.sampler_menu, "Scheduler", self.scheduler_menu)
         self.vae_menu = menu()
-        pair("VAE", self.vae_menu, "Clip skip", entry("clip_skip"), left_folder="vae")
+        self.clip_skip_caption = pair("VAE", self.vae_menu, "Clip skip", entry("clip_skip"), left_folder="vae")
         self.seed_entry = entry("seed")
         pair("Seed", self.seed_entry, "Images", entry("batch"))
         ctk.CTkCheckBox(form, text="New random seed for every run", variable=self.random_seed, command=self.sync_seed_state).grid(
@@ -260,6 +272,8 @@ class App(ctk.CTk):
         self.caption = ctk.CTkLabel(output, text="", text_color=MUTED, font=ctk.CTkFont(size=12), wraplength=640)
         self.caption.grid(row=3, column=0, sticky="ew", padx=14, pady=(6, 0))
         self.strip = ctk.CTkScrollableFrame(output, orientation="horizontal", height=THUMBNAIL + 12, fg_color="transparent")
+        # Driven by the panel width, which does not depend on the labels themselves.
+        output.bind("<Configure>", lambda event: self.fit_text(event.width))
 
     # ----- settings -----
 
@@ -336,19 +350,68 @@ class App(ctk.CTk):
         else:
             v_prediction = model_info.is_v_prediction(comfy.MODELS_DIR / "checkpoints" / self.model_menu.get())
             self.family_label.configure(text=f"Base model: {family}" + (" · v-prediction" if v_prediction else ""), text_color=MUTED)
+        # Flux has no CFG, negative prompt or clip skip; its prompt strength is "guidance".
+        flux = family == model_info.FLUX
+        self.strength_caption.configure(text="Guidance (Flux)" if flux else "CFG scale")
+        self.strength_entry.configure(textvariable=self.variables["guidance" if flux else "cfg"])
+        self.negative_caption.configure(text="Negative prompt (not used by Flux)" if flux else "Negative prompt")
+        self.clip_skip_caption.configure(text="Clip skip (not used)" if flux else "Clip skip")
+
+    def update_lora_menus(self, saved=None):
+        """Lists only LoRAs that fit the selected model; returns the selections it had to clear."""
+        family = self.model_family()
+        if family:
+            fitting = [name for name in self.all_loras if model_info.lora_family(comfy.MODELS_DIR / "loras" / name) in (None, family)]
+        else:
+            fitting = list(self.all_loras)
+        values = [comfy.NO_LORA, *fitting]
+        cleared = []
+        for index, lora_menu in enumerate(self.lora_menus):
+            wanted = saved[index] if saved else lora_menu.get()
+            lora_menu.configure(values=values)
+            lora_menu.set(wanted if wanted in values else comfy.NO_LORA)
+            if wanted in self.all_loras and wanted not in values:
+                cleared.append(wanted)
+        hint = "Optional. Up to 3 can be combined."
+        if family and self.all_loras:
+            hint += f" Showing {len(fitting)} of {len(self.all_loras)}: those for {family}."
+        self.lora_hint.configure(text=hint)
+        return cleared
 
     def on_model_change(self, name):
         self.show_model_family()
+        family = self.model_family()
+        notes = []
+        cleared = self.update_lora_menus()
+        if cleared:
+            notes.append(f"Removed {', '.join(cleared)} from the LoRA slots: not made for {family} models.")
         # Files without a readable header fall back to the name.
-        side = model_info.NATIVE_SIDE.get(self.model_family()) or (1024 if "xl" in name.lower() else 512)
+        side = model_info.NATIVE_SIDE.get(family) or (1024 if "xl" in name.lower() else 512)
         self.variables["width"].set(str(side))
         self.variables["height"].set(str(side))
+        if family == model_info.FLUX and self.before_flux is None:
+            self.before_flux = (self.sampler_menu.get(), self.scheduler_menu.get(), self.variables["steps"].get())
+            if FLUX_SAMPLER in self.sampler_menu.cget("values") and FLUX_SCHEDULER in self.scheduler_menu.cget("values"):
+                self.sampler_menu.set(FLUX_SAMPLER)
+                self.scheduler_menu.set(FLUX_SCHEDULER)
+            self.variables["steps"].set(str(FLUX_STEPS))
+            notes.append(f"Flux model: sampler set to {FLUX_SAMPLER} / {FLUX_SCHEDULER} and {FLUX_STEPS} steps. Guidance replaces CFG scale.")
+        elif family != model_info.FLUX and self.before_flux:
+            sampler, scheduler, steps = self.before_flux
+            self.before_flux = None
+            self.sampler_menu.set(sampler)
+            self.scheduler_menu.set(scheduler)
+            self.variables["steps"].set(steps)
+            notes.append(f"Sampler, scheduler and steps are back to {sampler} / {scheduler}, {steps} steps.")
+        if notes:
+            self.set_status(" ".join(notes))
 
     def check_compatibility(self, settings):
         """Raises ValueError when the model or a LoRA cannot work together."""
         family = self.model_family()
         if family and family not in model_info.SUPPORTED_FAMILIES:
-            raise ValueError(f"{settings['model']} is a {family} model, which this app cannot run. Pick an SD 1.5 or SDXL-based checkpoint.")
+            hint = model_info.UNSUPPORTED_HINT.get(family, "Pick an SD 1.5, SDXL-based or all-in-one Flux checkpoint.")
+            raise ValueError(f"{settings['model']} is a {family} file, which this app cannot run. {hint}")
         for lora in settings["loras"]:
             if lora["name"] == comfy.NO_LORA or not lora["strength"]:
                 continue
@@ -362,13 +425,11 @@ class App(ctk.CTk):
                 raise ValueError(f"Embedding \"{name}\" was not found in ComfyUI\\models\\embeddings. Check the spelling or remove it from the prompt.")
 
     def apply_options(self, options):
-        lora_values = [comfy.NO_LORA, *options["loras"]]
         for widget, values, saved in (
             (self.model_menu, options["models"], self.settings["model"]),
             (self.sampler_menu, options["samplers"], self.settings["sampler"]),
             (self.scheduler_menu, options["schedulers"], self.settings["scheduler"]),
             (self.vae_menu, [comfy.CHECKPOINT_VAE, *options["vaes"]], self.settings["vae"]),
-            *((lora_menu, lora_values, slot["name"]) for lora_menu, slot in zip(self.lora_menus, self.settings["loras"])),
         ):
             current = widget.get()
             wanted = current if current in values else saved
@@ -380,8 +441,16 @@ class App(ctk.CTk):
             self.refresh_button.configure(state="normal")
             return
         self.show_model_family()
+        self.all_loras = options["loras"]
+        # Saved slots are restored once; later refreshes keep what is selected.
+        saved = None if self.saved_loras_applied else [slot["name"] for slot in self.settings["loras"]]
+        self.saved_loras_applied = True
+        cleared = self.update_lora_menus(saved)
         self.set_ready(True)
-        self.set_status(f"Ready · {len(options['models'])} model(s), {len(options['loras'])} LoRA(s), {len(options['vaes'])} VAE(s) available.")
+        status = f"Ready · {len(options['models'])} model(s), {len(options['loras'])} LoRA(s), {len(options['vaes'])} VAE(s) available."
+        if cleared:
+            status += f" Removed {', '.join(cleared)} from the LoRA slots: not made for {self.model_family()} models."
+        self.set_status(status)
 
     # ----- state -----
 
@@ -439,6 +508,14 @@ class App(ctk.CTk):
             button.pack(side="left", padx=2, before=before[0] if len(before) > 1 else None)
         self.show_picture(first_new)
 
+    def fit_text(self, panel_width):
+        """Wraps the status and caption at the panel's real width so long lines are not clipped."""
+        width = int(panel_width / ctk.ScalingTracker.get_window_scaling(self))
+        for text_label, reserved in ((self.status_label, STATUS_RESERVED_WIDTH), (self.caption, 40)):
+            wraplength = max(200, width - reserved)
+            if text_label.cget("wraplength") != wraplength:
+                text_label.configure(wraplength=wraplength)
+
     def show_picture(self, index):
         self.current = index
         self.caption.configure(text=self.pictures[index][1])
@@ -467,6 +544,7 @@ class App(ctk.CTk):
         try:
             settings = self.collect_settings()
             self.check_compatibility(settings)
+            settings["flux"] = self.model_family() == model_info.FLUX
         except ValueError as error:
             self.set_status(str(error), error=True)
             return
@@ -533,9 +611,10 @@ class App(ctk.CTk):
             while (images := comfy.poll_result(BASE_URL, prompt_id)) is None:
                 time.sleep(0.4)
             pictures = [(Image.open(io.BytesIO(comfy.fetch_image(BASE_URL, image))), image["filename"]) for image in images]
-            parts = [settings["model"], f"{settings['width']}×{settings['height']}", f"{settings['steps']} steps", f"CFG {settings['cfg']:g}", settings["sampler"], f"seed {settings['seed']}"]
+            strength = f"guidance {settings['guidance']:g}" if settings["flux"] else f"CFG {settings['cfg']:g}"
+            parts = [settings["model"], f"{settings['width']}×{settings['height']}", f"{settings['steps']} steps", strength, settings["sampler"], f"seed {settings['seed']}"]
             parts += [f"{lora['name']} × {lora['strength']:g}" for lora in settings["loras"] if lora["name"] != comfy.NO_LORA and lora["strength"]]
-            if settings["clip_skip"] > 1:
+            if settings["clip_skip"] > 1 and not settings["flux"]:
                 parts.append(f"clip skip {settings['clip_skip']}")
             if settings["vae"] != comfy.CHECKPOINT_VAE:
                 parts.append(f"VAE {settings['vae']}")
