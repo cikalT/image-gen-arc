@@ -78,6 +78,11 @@ GIB = 2**30
 EMBEDDING_PATTERN = re.compile(r"embedding:([^\s,():]+)", re.IGNORECASE)
 
 
+def open_folder(path):
+    path.mkdir(parents=True, exist_ok=True)
+    os.startfile(path)
+
+
 def level_for(value, limits):
     if value >= limits[1]:
         return "danger"
@@ -148,13 +153,21 @@ class App(ctk.CTk):
         self.random_seed = ctk.BooleanVar(value=self.settings["random_seed"])
         row = iter(range(100))
 
-        def label(text, label_row=None, column=0, span=2):
-            caption = ctk.CTkLabel(form, text=text, anchor="w", font=ctk.CTkFont(size=12, weight="bold"))
-            caption.grid(row=next(row) if label_row is None else label_row, column=column, columnspan=span, sticky="ew", padx=6, pady=(8, 0))
+        def small_button(parent, text, command):
+            return ctk.CTkButton(parent, text=text, height=22, width=10, font=ctk.CTkFont(size=11), fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=command)
 
-        def pair(left_text, left_widget, right_text, right_widget):
+        def label(text, label_row=None, column=0, span=2, folder=None, folder_text="Open folder"):
+            """A field caption; with folder, a button opening that models subfolder."""
+            line = ctk.CTkFrame(form, fg_color="transparent")
+            line.grid(row=next(row) if label_row is None else label_row, column=column, columnspan=span, sticky="ew", padx=6, pady=(8, 2))
+            ctk.CTkLabel(line, text=text, anchor="w", height=22, font=ctk.CTkFont(size=12, weight="bold")).pack(side="left")
+            if folder:
+                small_button(line, folder_text, lambda: open_folder(comfy.MODELS_DIR / folder)).pack(side="right")
+            return line
+
+        def pair(left_text, left_widget, right_text, right_widget, left_folder=None):
             labels_row = next(row)
-            label(left_text, labels_row, 0, 1)
+            label(left_text, labels_row, 0, 1, folder=left_folder)
             label(right_text, labels_row, 1, 1)
             widgets_row = next(row)
             left_widget.grid(row=widgets_row, column=0, sticky="ew", padx=6)
@@ -166,18 +179,15 @@ class App(ctk.CTk):
         def menu(command=None):
             return ctk.CTkOptionMenu(form, values=["…"], command=command, dynamic_resizing=False)
 
-        label("Model")
+        model_line = label("Model", folder="checkpoints")
+        self.refresh_button = small_button(model_line, "Refresh lists", self.refresh_models)
+        self.refresh_button.pack(side="right", padx=(0, 6))
         self.model_menu = menu(self.on_model_change)
         self.model_menu.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=6)
         self.family_label = ctk.CTkLabel(form, text="", text_color=MUTED, font=ctk.CTkFont(size=11), anchor="w", height=18)
         self.family_label.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=8)
-        tools = ctk.CTkFrame(form, fg_color="transparent")
-        tools.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=6, pady=(6, 0))
-        self.refresh_button = ctk.CTkButton(tools, text="Refresh list", width=110, height=26, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=self.refresh_models)
-        self.refresh_button.pack(side="left")
-        ctk.CTkButton(tools, text="Open models folder", width=140, height=26, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: os.startfile(comfy.MODELS_DIR)).pack(side="left", padx=8)
 
-        label("LoRA and strength")
+        label("LoRA and strength", folder="loras")
         self.lora_menus, self.lora_strengths = [], []
         for slot in self.settings["loras"]:
             line = ctk.CTkFrame(form, fg_color="transparent")
@@ -190,7 +200,7 @@ class App(ctk.CTk):
             self.lora_menus.append(lora_menu)
             self.lora_strengths.append(strength)
 
-        label("Prompt")
+        label("Prompt", folder="embeddings", folder_text="Open embeddings folder")
         self.prompt_box = ctk.CTkTextbox(form, height=110, wrap="word")
         self.prompt_box.grid(row=next(row), column=0, columnspan=2, sticky="ew", padx=6)
         self.prompt_box.insert("1.0", self.settings["prompt"])
@@ -207,7 +217,7 @@ class App(ctk.CTk):
         self.sampler_menu, self.scheduler_menu = menu(), menu()
         pair("Sampler", self.sampler_menu, "Scheduler", self.scheduler_menu)
         self.vae_menu = menu()
-        pair("VAE", self.vae_menu, "Clip skip", entry("clip_skip"))
+        pair("VAE", self.vae_menu, "Clip skip", entry("clip_skip"), left_folder="vae")
         self.seed_entry = entry("seed")
         pair("Seed", self.seed_entry, "Images", entry("batch"))
         ctk.CTkCheckBox(form, text="New random seed for every run", variable=self.random_seed, command=self.sync_seed_state).grid(
@@ -238,7 +248,7 @@ class App(ctk.CTk):
         header.grid_columnconfigure(0, weight=1)
         self.status_label = ctk.CTkLabel(header, text="Starting ComfyUI…", anchor="w", justify="left", wraplength=640)
         self.status_label.grid(row=0, column=0, sticky="ew")
-        ctk.CTkButton(header, text="Open output folder", width=140, height=26, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: os.startfile(comfy.OUTPUT_DIR)).grid(row=0, column=1, padx=(8, 0))
+        ctk.CTkButton(header, text="Open output folder", width=140, height=26, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: open_folder(comfy.OUTPUT_DIR)).grid(row=0, column=1, padx=(8, 0))
         ctk.CTkButton(header, text="Help", width=70, height=26, command=self.open_help).grid(row=0, column=2, padx=(8, 0))
         self.progress = ctk.CTkProgressBar(output, height=8)
         self.progress.set(0)
@@ -365,7 +375,7 @@ class App(ctk.CTk):
             widget.configure(values=values or ["–"])
             widget.set(wanted if wanted in values else (values[0] if values else "–"))
         if not options["models"]:
-            self.set_status("No checkpoints found. Put .safetensors files in the models folder, then press Refresh list.", error=True)
+            self.set_status("No checkpoints found. Press Open folder next to Model, put .safetensors files there, then press Refresh lists.", error=True)
             self.set_ready(False)
             self.refresh_button.configure(state="normal")
             return

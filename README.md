@@ -74,8 +74,10 @@ one that is already running) and stops it again when the window is closed.
   (`Base model: SDXL`, plus `v-prediction` where it applies). Selecting a
   model switches the size to that base model's native size. Flux and SD 3
   checkpoints are labelled as not supported and are refused on Generate.
-- **Refresh list** rereads the checkpoint, LoRA and VAE folders after you add
-  files. **Open models folder** opens `ComfyUI\models`.
+- **Open folder** sits next to every section that takes your own files and
+  opens its folder: `checkpoints` next to **Model**, `loras` next to **LoRA**,
+  `vae` next to **VAE**, and `embeddings` (**Open embeddings folder**) next to
+  **Prompt**. **Refresh lists** rereads those folders after you add files.
 - **LoRA and strength** has three slots that are applied in order. The
   strength (-4 to 4, usually 0.5 to 1) is used for both the diffusion model
   and the text encoder. `None` or a strength of 0 skips the slot. Add the
